@@ -47,7 +47,7 @@ uv :add flask paho-mqtt waitress sdm-modbus
 | `MQTT_CLIENT_ID`     | MQTT-Client-ID                     | `Stromzaehler`          |
 | `MQTT_RECONNECT_MIN` | Minimaler Reconnect-Abstand (s)    | `2`                     |
 | `MQTT_RECONNECT_MAX` | Maximaler Reconnect-Abstand (s)    | `60`                    |
-| `SAMPLE_INTERVAL`    | Lesepreis in Sekunden              | `3`                     |
+| `SAMPLE_INTERVAL`    | Leseintervall in Sekunden          | `2`                     |
 | `API_HOST`           | Bind-Adresse der REST-API          | `0.0.0.0`               |
 | `API_PORT`           | Port der REST-API                  | `8080`                  |
 | `LOG_LEVEL`          | `DEBUG`, `INFO`, `WARNING`, `ERROR`| `INFO`                  |

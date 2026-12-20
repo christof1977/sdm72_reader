@@ -69,7 +69,7 @@ class Config:
     mqtt_reconnect_max: float = float(os.getenv("MQTT_RECONNECT_MAX", "60"))
 
     # Sampling
-    sample_interval: float = float(os.getenv("SAMPLE_INTERVAL", "3"))
+    sample_interval: float = float(os.getenv("SAMPLE_INTERVAL", "2"))
 
     # REST
     api_host: str = os.getenv("API_HOST", "0.0.0.0")
