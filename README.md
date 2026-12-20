@@ -26,7 +26,8 @@ publiziert sie über MQTT (mit automatischem Reconnect) und stellt sie
 
 ```bash
 uv init --bare          # falls noch keine pyproject.toml existiert
-uv add flask paho-mqtt waitress sdm-modbus
+uv :add flask paho-mqtt waitress sdm-modbus
+```
 
 ## Konfiguration
 
