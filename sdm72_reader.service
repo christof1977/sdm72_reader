@@ -1,0 +1,17 @@
+[Unit]
+Description=SDM72 Power Meter (MQTT + REST-API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/sdm72
+Environment=SDM_DEVICE=/dev/ttyAMA0
+Environment=MQTT_HOST=broker.local
+Environment=MQTT_PASSWORD=geheim
+ExecStart=/home/pi/.local/bin/uv run read_sdm72.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
