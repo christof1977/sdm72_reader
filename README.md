@@ -76,6 +76,7 @@ uv :add flask paho-mqtt waitress sdm-modbus
 
 ## Architektur
 
+```bash
 ┌───────────────────────────────────────────────────────────┐
 │                    read_sdm72.py                          │
 │                                                           │
@@ -91,3 +92,4 @@ uv :add flask paho-mqtt waitress sdm-modbus
 │  │ (Waitress) │                         │             │   │
 │  └────────────┘                         └─────────────┘   │
 └───────────────────────────────────────────────────────────┘
+```
