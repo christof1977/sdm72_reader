@@ -32,6 +32,18 @@ MEASUREMENTS = (
     "power_active", "power_apparent", "power_reactive",
 )
 ENERGY_REGISTER = "import_energy_active"
+EXPORT_ENERGY_REGISTER = "export_energy_active"
+
+# Weitere relevante Summen-/Systemwerte (werden nur gelesen, wenn vorhanden)
+SYSTEM_REGISTERS = (
+    "total_power_active",
+    "total_power_apparent",
+    "total_power_reactive",
+    "total_power_factor",
+    "frequency",
+    "import_energy_reactive",
+    "export_energy_reactive",
+)
 
 
 def iso_now() -> str:
@@ -116,6 +128,28 @@ class MeterReader:
         name, unit = meta[5], meta[6]
         return round(float(value), 3), name, unit
 
+    def _has_register(self, floor: str, register: str) -> bool:
+        if floor not in self._meters:
+            raise KeyError(f"Unbekannter Zähler: {floor}")
+        return register in self._meters[floor].registers
+
+    def _read_optional(self, floor: str, register: str):
+        """Liest ein Register nur, wenn es im Zählermodell vorhanden ist."""
+        if not self._has_register(floor, register):
+            return None
+        try:
+            value, name, unit = self._read(floor, register)
+        except IOError:
+            return None
+        return {"register": register, "name": name, "value": value, "unit": unit}
+
+    def _energy_payload(self, floor: str, register: str) -> dict:
+        value, name, unit = self._read(floor, register)
+        return {
+            "floor": floor, "register": register, "name": name,
+            "kwh": value, "wh": round(value * 1000.0, 3), "unit": "Wh",
+        }
+
     # -- öffentliche Abfragen ----------------------------------------------- #
     def phase_value(self, floor: str, phase: int, measurement: str) -> dict:
         if phase not in PHASES:
@@ -130,11 +164,7 @@ class MeterReader:
         }
 
     def energy(self, floor: str) -> dict:
-        value, name, unit = self._read(floor, ENERGY_REGISTER)
-        return {
-            "floor": floor, "register": ENERGY_REGISTER, "name": name,
-            "kwh": value, "wh": round(value * 1000.0, 3), "unit": "Wh",
-        }
+        return self._energy_payload(floor, ENERGY_REGISTER)
 
     def energies(self) -> dict:
         per_floor = {floor: self.energy(floor) for floor in self.floors}
@@ -148,6 +178,67 @@ class MeterReader:
     def energy_total(self) -> dict:
         data = self.energies()
         return {"timestamp": data["timestamp"], "total": data["total"]}
+
+    # -- Export-Energie ----------------------------------------------------- #
+    def export_energy(self, floor: str) -> dict:
+        return self._energy_payload(floor, EXPORT_ENERGY_REGISTER)
+
+    def export_energies(self) -> dict:
+        per_floor = {floor: self.export_energy(floor) for floor in self.floors}
+        total_kwh = round(sum(e["kwh"] for e in per_floor.values()), 3)
+        return {
+            "timestamp": iso_now(),
+            "total": {"kwh": total_kwh, "wh": round(total_kwh * 1000.0, 3), "unit": "Wh"},
+            "floors": per_floor,
+        }
+
+    def export_energy_total(self) -> dict:
+        data = self.export_energies()
+        return {"timestamp": data["timestamp"], "total": data["total"]}
+
+    # -- Netto-Energie (Import - Export) ------------------------------------ #
+    def net_energy(self, floor: str) -> dict:
+        imp = self.energy(floor)["kwh"]
+        exp = self.export_energy(floor)["kwh"]
+        net = round(imp - exp, 3)
+        return {
+            "floor": floor,
+            "import_kwh": imp,
+            "export_kwh": exp,
+            "net_kwh": net,
+            "net_wh": round(net * 1000.0, 3),
+            "unit": "Wh",
+        }
+
+    def net_energies(self) -> dict:
+        per_floor = {floor: self.net_energy(floor) for floor in self.floors}
+        total_import = round(sum(e["import_kwh"] for e in per_floor.values()), 3)
+        total_export = round(sum(e["export_kwh"] for e in per_floor.values()), 3)
+        net_total = round(total_import - total_export, 3)
+        return {
+            "timestamp": iso_now(),
+            "total": {
+                "import_kwh": total_import, "export_kwh": total_export,
+                "net_kwh": net_total, "net_wh": round(net_total * 1000.0, 3),
+                "unit": "Wh",
+            },
+            "floors": per_floor,
+        }
+
+    # -- Systemwerte (Summen, Frequenz, Blind-Energien) --------------------- #
+    def system_values(self, floor: str) -> dict:
+        if floor not in self._meters:
+            raise KeyError(f"Unbekannter Zähler: {floor}")
+        values = {}
+        for register in SYSTEM_REGISTERS:
+            item = self._read_optional(floor, register)
+            if item is not None:
+                values[register] = {"value": item["value"], "unit": item["unit"]}
+        return {"floor": floor, "values": values}
+
+    def system_values_all(self) -> dict:
+        per_floor = {floor: self.system_values(floor)["values"] for floor in self.floors}
+        return {"timestamp": iso_now(), "floors": per_floor}
 
     def power_total(self) -> dict:
         per_floor = {}
@@ -319,23 +410,47 @@ class Sampler(threading.Thread):
             self._stop_event.wait(self._interval)
 
     def _publish_cycle(self) -> None:
+        import_total = 0.0
+        export_total = 0.0
         for floor in self._reader.floors:
             values = []
             for phase in PHASES:
+                # Wirkleistung
                 res = self._reader.phase_value(floor, phase, "power_active")
                 self._publisher.publish(f"Power/{floor}/L{phase}/PowerActive", res["value"])
                 values.append(res["value"])
+
+                # Spannung, Strom, Leistungsfaktor
+                for meas, topic in (
+                    ("voltage", "Voltage"),
+                    ("current", "Current"),
+                    ("power_factor", "PowerFactor"),
+                ):
+                    m = self._reader.phase_value(floor, phase, meas)
+                    self._publisher.publish(f"{topic}/{floor}/L{phase}/{topic}", m["value"])
+
             self._publisher.publish(
                 f"Power/{floor}/Sum/PowerActive", round(sum(values), 3)
             )
-            self._publisher.publish(
-                f"Energy/{floor}/Import", self._reader.energy(floor)["kwh"]
-            )
 
+            # Energie: Import, Export und Netto
+            imp = self._reader.energy(floor)["kwh"]
+            exp = self._reader.export_energy(floor)["kwh"]
+            import_total += imp
+            export_total += exp
+            self._publisher.publish(f"Energy/{floor}/Import", imp)
+            self._publisher.publish(f"Energy/{floor}/Export", exp)
+            self._publisher.publish(f"Energy/{floor}/Net", round(imp - exp, 3))
+
+            # Weitere relevante Systemwerte (nur vorhandene Register)
+            for register, item in self._reader.system_values(floor)["values"].items():
+                self._publisher.publish(f"System/{floor}/{register}", item["value"])
+
+        self._publisher.publish("Energy/Total/Import", round(import_total, 3))
+        self._publisher.publish("Energy/Total/Export", round(export_total, 3))
         self._publisher.publish(
-            "Energy/Total/Import", self._reader.energy_total()["total"]["kwh"]
+            "Energy/Total/Net", round(import_total - export_total, 3)
         )
-
 
 # --------------------------------------------------------------------------- #
 # REST-API
@@ -383,6 +498,33 @@ def create_app(reader: MeterReader, publisher: MqttPublisher) -> Flask:
     def energy_total():
         return reader.energy_total()
 
+    # -- Export-Energie (neue Endpunkte, bestehende bleiben unverändert) ---- #
+    @app.get("/api/v1/energy/export")
+    @guard
+    def energy_export():
+        return reader.export_energies()
+
+    @app.get("/api/v1/energy/export/total")
+    @guard
+    def energy_export_total():
+        return reader.export_energy_total()
+
+    @app.get("/api/v1/energy/export/<floor>")
+    @guard
+    def energy_export_floor(floor: str):
+        return reader.export_energy(floor)
+
+    # -- Netto-Energie ------------------------------------------------------ #
+    @app.get("/api/v1/energy/net")
+    @guard
+    def energy_net():
+        return reader.net_energies()
+
+    @app.get("/api/v1/energy/net/<floor>")
+    @guard
+    def energy_net_floor(floor: str):
+        return reader.net_energy(floor)
+
     @app.get("/api/v1/energy/<floor>")
     @guard
     def energy_floor(floor: str):
@@ -404,6 +546,17 @@ def create_app(reader: MeterReader, publisher: MqttPublisher) -> Flask:
         if phase not in PHASES:
             raise ValueError("Parameter 'phase' muss 1, 2 oder 3 sein")
         return reader.phase_value(floor, phase, meas)
+
+    # -- Systemwerte (Frequenz, Summen, Blind-Energien) --------------------- #
+    @app.get("/api/v1/system")
+    @guard
+    def system():
+        return reader.system_values_all()
+
+    @app.get("/api/v1/system/<floor>")
+    @guard
+    def system_floor(floor: str):
+        return reader.system_values(floor)
 
     return app
 
