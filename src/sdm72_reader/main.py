@@ -77,6 +77,7 @@ class Config:
     mqtt_user: str = os.getenv("MQTT_USER", "user")
     mqtt_password: str = os.getenv("MQTT_PASSWORD", "password")
     mqtt_client_id: str = os.getenv("MQTT_CLIENT_ID", "Stromzaehler")
+    mqtt_base_topic: str = os.getenv("MQTT_BASE_TOPIC", "")
     mqtt_reconnect_min: float = float(os.getenv("MQTT_RECONNECT_MIN", "2"))
     mqtt_reconnect_max: float = float(os.getenv("MQTT_RECONNECT_MAX", "60"))
 
@@ -270,6 +271,8 @@ class MqttPublisher(threading.Thread):
         self._log = logging.getLogger("Stromzaehler.Mqtt")
         self._host = config.mqtt_host
         self._port = config.mqtt_port
+        # führende/abschließende Slashes entfernen, damit kein "//" entsteht
+        self._base_topic = config.mqtt_base_topic.strip().strip("/")
         self._min_delay = max(config.mqtt_reconnect_min, 1.0)
         self._max_delay = max(config.mqtt_reconnect_max, self._min_delay)
         self._stale_after = max(120.0, self._max_delay * 3)
@@ -319,9 +322,14 @@ class MqttPublisher(threading.Thread):
     def is_connected(self) -> bool:
         return self._connected.is_set()
 
+    @property
+    def base_topic(self) -> str:
+        return self._base_topic
+
     def publish(self, topic: str, payload, qos: int = 0, retain: bool = True) -> None:
+        full_topic = f"{self._base_topic}/{topic}" if self._base_topic else topic
         try:
-            self._queue.put_nowait((topic, payload, qos, retain))
+            self._queue.put_nowait((full_topic, payload, qos, retain))
         except queue.Full:
             self._dropped += 1
             if self._dropped % 20 == 1:
@@ -480,6 +488,7 @@ def create_app(reader: MeterReader, publisher: MqttPublisher) -> Flask:
             "host": socket.gethostname(),
             "floors": list(reader.floors),
             "mqtt_connected": publisher.is_connected,
+            "mqtt_base_topic": publisher.base_topic,
             "timestamp": iso_now(),
         }
 
@@ -574,6 +583,7 @@ def parse_args(argv=None):
     parser.add_argument("--mqtt-port", type=int, help="MQTT-Broker-Port (Default 1883)")
     parser.add_argument("--log-level", default=os.getenv("LOG_LEVEL", "INFO"),
                         help="DEBUG, INFO, WARNING oder ERROR")
+    parser.add_argument("--mqtt-base-topic", help="Prefix für alle MQTT-Topics (z. B. 'zaehler/haus')")
     return parser.parse_args(argv)
 
 
@@ -589,6 +599,7 @@ def main(argv=None) -> None:
         ("device", args.device), ("baud", args.baud),
         ("api_host", args.api_host), ("api_port", args.api_port),
         ("mqtt_host", args.mqtt_host), ("mqtt_port", args.mqtt_port),
+        ("mqtt_base_topic", args.mqtt_base_topic),
     )
     for attr, value in overrides:
         if value is not None:
